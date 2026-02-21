@@ -1,0 +1,112 @@
+#!/bin/bash
+# TidaLuna Auto-Update Script
+# Usage: tidaluna-update [--force]
+
+set -e
+
+GITHUB_REPO="Inrixia/TidaLuna"
+RESOURCES_DIR="/opt/tidal-hifi/resources"
+TMP_DIR="/tmp/tidaluna-update"
+LUNA_ZIP="$TMP_DIR/luna.zip"
+PACKAGE_JSON="$RESOURCES_DIR/app/package.json"
+
+# Colors
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+log_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
+log_success() { echo -e "${GREEN}[OK]${NC} $1"; }
+log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
+log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+
+# Check if Tidal is installed
+if [ ! -d "$RESOURCES_DIR" ]; then
+    log_error "Tidal not found at $RESOURCES_DIR"
+    exit 1
+fi
+
+# Create temp directory
+mkdir -p "$TMP_DIR"
+
+# Get current installed version
+get_current_version() {
+    if [ -f "$PACKAGE_JSON" ]; then
+        grep -oP '"version":\s*"\K[^"]+' "$PACKAGE_JSON" 2>/dev/null || echo "unknown"
+    else
+        echo "not installed"
+    fi
+}
+
+# Get latest version from GitHub
+get_latest_version() {
+    curl -sL "https://api.github.com/repos/$GITHUB_REPO/releases/latest" | \
+        grep -oP '"tag_name":\s*"\K[^"]+'
+}
+
+# Show versions
+CURRENT_VER=$(get_current_version)
+LATEST_VER=$(get_latest_version)
+
+log_info "Current version: ${YELLOW}$CURRENT_VER${NC}"
+log_info "Latest version: ${YELLOW}$LATEST_VER${NC}"
+
+# Check if update is needed
+if [ "$CURRENT_VER" = "$LATEST_VER" ] && [ "$1" != "--force" ]; then
+    log_success "Already up to date"
+    exit 0
+fi
+
+if [ "$1" = "--force" ]; then
+    log_warn "Force mode: will install $LATEST_VER"
+else
+    log_info "New version available. Updating..."
+fi
+
+# Close Tidal
+log_info "Closing Tidal..."
+pkill -f tidal-hifi 2>/dev/null || true
+sleep 2
+
+# Download luna.zip
+DOWNLOAD_URL="https://github.com/$GITHUB_REPO/releases/download/$LATEST_VER/luna.zip"
+log_info "Downloading from: $DOWNLOAD_URL"
+curl -sL "$DOWNLOAD_URL" -o "$LUNA_ZIP"
+
+if [ ! -f "$LUNA_ZIP" ]; then
+    log_error "Failed to download luna.zip"
+    exit 1
+fi
+
+# Verify it's a valid zip
+if ! file "$LUNA_ZIP" | grep -q "Zip archive"; then
+    log_error "Downloaded file is not a valid ZIP"
+    rm -f "$LUNA_ZIP"
+    exit 1
+fi
+
+log_success "Download completed ($(du -h "$LUNA_ZIP" | cut -f1))"
+
+# Install (requires sudo)
+log_warn "Sudo permissions required to install in $RESOURCES_DIR"
+
+sudo rm -rf "$RESOURCES_DIR/app"
+sudo mkdir -p "$RESOURCES_DIR/app"
+sudo unzip -o "$LUNA_ZIP" -d "$RESOURCES_DIR/app/" > /dev/null
+
+# Verify installation
+NEW_VER=$(grep -oP '"version":\s*"\K[^"]+' "$PACKAGE_JSON" 2>/dev/null || echo "unknown")
+
+if [ "$NEW_VER" = "$LATEST_VER" ]; then
+    log_success "TidaLuna updated to version ${GREEN}$LATEST_VER${NC}"
+else
+    log_error "Version verification failed"
+    exit 1
+fi
+
+# Cleanup
+rm -rf "$TMP_DIR"
+
+log_info "Run 'tidal-hifi' to start Tidal with the new version"
